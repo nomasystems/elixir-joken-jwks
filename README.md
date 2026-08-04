@@ -1,75 +1,128 @@
 # Joken JWKS
 
-[![CI](https://github.com/joken-elixir/joken/actions/workflows/ci.yml/badge.svg)](https://github.com/joken-elixir/joken_jwks/actions/workflows/ci.yml)
-[![Module Version](https://img.shields.io/hexpm/v/joken_jwks.svg)](https://hex.pm/packages/joken_jwks)
-[![Hex Docs](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/joken_jwks/)
-[![Total Download](https://img.shields.io/hexpm/dt/joken_jwks.svg)](https://hex.pm/packages/joken_jwks)
-[![License](https://img.shields.io/hexpm/l/joken_jwks.svg)](https://github.com/joken-elixir/joken_jwks/blob/master/LICENSE)
-[![Last Updated](https://img.shields.io/github/last-commit/joken-elixir/joken_jwks.svg)](https://github.com/joken-elixir/joken_jwks/commits/master)
+[![CI](https://github.com/nomasystems/elixir-joken-jwks/actions/workflows/ci.yaml/badge.svg)](https://github.com/nomasystems/elixir-joken-jwks/actions/workflows/ci.yaml)
+[![License](https://img.shields.io/github/license/nomasystems/elixir-joken-jwks.svg)](https://github.com/nomasystems/elixir-joken-jwks/blob/v2/LICENSE)
+[![Last Updated](https://img.shields.io/github/last-commit/nomasystems/elixir-joken-jwks.svg)](https://github.com/nomasystems/elixir-joken-jwks/commits/v2)
 
-A `Joken.Hooks` implementation that builds a signer out of a JWKS url for verification.
+A `Joken.Hooks` implementation that verifies JWTs with the public keys published in a JWKS (JSON Web Key Set). Keys are cached per source and refreshed in the background; you supply the function that fetches the document.
 
 ## Usage
 
-Please see our [documentation](https://hexdocs.pm/joken_jwks/) for usage.
+Start a cache source under your supervision tree, one per JWKS provider.
+`:fetch` is an arity-zero function returning the *JSON* JWKS document.
+Use the HTTP client library of your choice.
+
+```elixir
+defmodule MyApp.Application do
+  use Application
+
+  @impl true
+  def start(_type, _arguments) do
+    children = [
+      {JokenJwks.Cache, name: :auth_provider, fetch: &MyApp.JWKS.fetch/0}
+    ]
+
+    Supervisor.start_link(children, strategy: :one_for_one, name: MyApp.Supervisor)
+  end
+end
+
+defmodule MyApp.JWKS do
+  @jwks_uri "https://example.com/.well-known/jwks.json"
+
+  # Here we use `Req` - anything that returns a JSON-style map will do!
+  def fetch, do: {:ok, Req.get!(@jwks_uri, http_errors: :raise).body}
+end
+```
+
+Then point the hook at that source:
+
+```elixir
+defmodule MyApp.Token do
+  use Joken.Config
+
+  add_hook(
+    JokenJwks,
+    resolver: {JokenJwks.JWKSetResolver, source: :auth_provider}
+  )
+end
+```
+
+```elixir
+iex> MyApp.Token.verify_and_validate(token)
+{:ok, %{"sub" => "1234567890"}}
+
+iex> MyApp.Token.verify_and_validate(token_signed_with_a_retired_key)
+{:error, :no_matching_signing_key}
+```
 
 ## Installation
+
+Not published to Hex for now. Depend on the `v2` branch:
 
 ```elixir
 def deps do
   [
-    {:joken_jwks, "~> 1.6.0"}
+    {:joken_jwks, github: "nomasystems/elixir-joken-jwks", branch: "v2"}
   ]
 end
 ```
 
-# JWKS (JSON Web Key Set)
+This branch needs a Joken that can build a signer from a `%JOSE.JWK{}` struct, which is not yet upstream. If your application also depends on `:joken` directly, point it at the fork:
 
-When using JWTs for digital signing we need a key to sign and verify the contents of the token. Many times the part that is doing signature verification is the same that does the signing and so, it possesses both the private and public key. Other times, this is not the case.
-
-When using an authentication server that is different than the "business" server, the later has no control about the keys being used to authenticate a request. On these cases, the authentication server publishes its own public key so that anyone can validate tokens that it has generated before with the matching private key.
-
-This scenario is common on delegated authentication as mentioned. One specification that uses this approach is OAuth2 with OpenID Connect. The auth server has a public configuration endpoint where there is plenty information about how to connect with the server. One such information is the JWKS (JSON Web Key Set): a list of public keys the server uses to generate signed tokens.
-
-Example of well known JWKS URIs:
-
-- Google: https://www.googleapis.com/oauth2/v3/certs
-- Microsoft: https://login.microsoftonline.com/common/discovery/keys
-
-## Joken JWKS hook
-
-If your server is using Joken 2 to validate tokens, then you can use this hook to retrieve the list of signers from a JWKS URI. This is how it happens:
-
-1. Build you token configuration (either with `use Joken.Config` or directly)
-2. Initialize your fetching strategy
-3. Pass this hook to your verify call:
-   - If you are using `Joken.Config` then it's just a matter of `add_hook(JokenJwks, strategy: <<YOUR STRATEGY>>)`
-   - If you are calling `Joken.verify_*` directly, you can pass the hook as a last parameter
-
-**Remember** that there can't be a default signer otherwise it will have precedence over this!
+```elixir
+{:joken, github: "nomasystems/elixir-joken", branch: "feature/signer-create-jose-jwk", override: true}
+```
 
 ## Architecture
 
-This hook will call the behaviour `JokenJwks.SignerMatchstrategy` for every token. It is the implementation job to decide how to choose a signer for the token.
+- **`JokenJwks.Cache`** — one named process per JWKS source. Owns fetching, refresh scheduling, and a table of cached keys.
+- **`JokenJwks.JWKSet`** — turns a JSON JWKS document into `JokenJwks.Candidate` structs.
+- **`JokenJwks.JWKSetResolver`** — a `JokenJwks.Resolver` implementation: reads the protected header, enforces the configured algorithm policy, looks the `kid` up in a cache source, and builds the `Joken.Signer`.
+- **`JokenJwks`** — the `Joken.Hooks` implementation, which does nothing but delegate to the configured resolver. Implement `JokenJwks.Resolver` yourself to replace the resolution strategy entirely.
 
-The only occasion where this will not call the behaviour is if the given token is not properly formed nor it contains a "kid" claim on its header. JWKS mandates this claim so that we know which key to use for verifying.
+The library never performs network I/O itself. `:fetch` is yours, which means the HTTP client, timeouts, proxies, and TLS configuration are yours too.
 
-A very naive approach of implementing the callback would be to fetch signers upon startup and then re-fetching every time a token kid does not match with the loaded cache.
+Cache lookups go directly to an ETS table, with no message to the cache process on the happy path. Only a lookup miss goes through the cache process, where it either joins a refresh already in flight — or starts one if allowed by a cooldown timer. So a burst of requests carrying a JWT with an unknown `kid` does not cause a fetch per request.
 
-This could potentially open an attack vector for massively hitting the authentication server. Of course, the auth server JWKS url is public and an attacker could just hit it directly, but it is wise to have some defense mechanism in place when developing your strategy.
+## Refresh and cache behaviour
 
-## Default Strategy Template
+The initial fetch happens asynchronously at startup, so a slow or unreachable provider cannot block your supervision tree from starting. From then on the key set is refreshed periodically.
 
-`JokenJwks` comes with a smart enough implementation that uses a time window approach for re-fetching signers. By default, it polls the cache state every minute to see if a bad kid was attempted. If so, it re-fetches the cache. So, it will fetch JWKS once every minute tops.
+`JokenJwks.Cache` options:
+
+| option | default | meaning |
+| --- | --- | --- |
+| `:name` | required | names the source; the resolver's `:source` option refers to it |
+| `:fetch` | required | arity-zero function returning `{:ok, jwks_json}` or `{:error, reason}` |
+| `:refresh_interval` | 1 hour | interval between periodic refreshes |
+| `:failure_retry_interval` | 10 seconds | backoff base after a failed refresh; must not exceed `:refresh_interval` |
+| `:max_age` | 24 hours | how long before a fetched key set is discarded |
+| `:unknown_kid_cooldown` | 5 minutes | minimum interval between refreshes triggered by an unknown kid |
+
+A source reports one of four states through `JokenJwks.Cache.status/1`:
+
+- `:loading` — no current key set, a refresh is in flight
+- `:ready` — a current key set exists and the latest refresh succeeded
+- `:degraded` — a current key set exists but the latest refresh failed; keys are still served
+- `:unready` — no current key set, the latest attempt failed, a retry is scheduled
+
+`ready?/1`  returns true for the states that can serve lookups. The intent is that you use this function as part of a healthcheck endpoint in your backend.
+
+Two `:telemetry` events are emitted:
+
+- `[:joken_jwks, :refresh]` — `%{source:, reason:, outcome:}`
+- `[:joken_jwks, :status, :transition]` — `%{source:, from:, to:}`
 
 ## Interpretation of the JWKS RFC
 
-Since the JWKS specification is just that, a specification, many servers might disagree on how to implement this. For example, Google specifies the "alg" claim on every key instance. Microsoft does not. Therefore we assume some interpretations:
+The JWKS specification (RFC 7517) defines several optional members and SHOULD-level recommendations that providers implement differently. For example, Google includes the "alg" member on every JWK, while Microsoft may omit it. This library applies the following rules when selecting a JWK:
 
-- Every key must have a "kid" (even if there is only one key)
-- We skip keys that are used for encryption (which have a field "use" with value "enc")
-- We skip keys that have JWE algs or unsupported JWS algorithms
-- If no "alg" claim is provided, then the user must pass the option "explicit_alg"
+- A JWK must have a "kid", even if the JWKS contains only a single key.
+- Keys whose "use" member is present and not "sig" are ignored.
+- Keys whose "key_ops" member is present but does not include "verify" are ignored.
+- Symmetric keys ("kty": "oct") and keys whose cryptographic material cannot be parsed are ignored.
+- The "alg" member is optional. When present, it must match the JWT protected header's "alg". When absent, the key is considered compatible with any algorithm.
+- Exactly one JWK must match the token's "kid" and "alg". Multiple matches are treated as an error rather than choosing one arbitrarily.
 
 That's it for now :)
 
@@ -77,12 +130,6 @@ That's it for now :)
 
 Copyright (c) 2018 Victor Nascimento
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at [http://www.apache.org/licenses/LICENSE-2.0](http://www.apache.org/licenses/LICENSE-2.0)
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+Copyright (c) 2026 Nomasystems S.L.U. (Version 2)
+ 
+Licensed under the Apache License, Version 2.0. See `LICENSE`.

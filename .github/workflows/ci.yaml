@@ -6,28 +6,16 @@ on:
   pull_request:
     branches: [main]
 
-jobs:
-  check_duplicate_runs:
-    name: Check for duplicate runs
-    continue-on-error: true
-    runs-on: ubuntu-latest
-    outputs:
-      should_skip: ${{ steps.skip_check.outputs.should_skip }}
-    steps:
-      - id: skip_check
-        uses: fkirc/skip-duplicate-actions@master
-        with:
-          concurrent_skipping: always
-          cancel_others: true
-          skip_after_successful_duplicate: true
-          paths_ignore: '["**/README.md", "**/CHANGELOG.md", "**/LICENSE.txt"]'
-          do_not_skip: '["pull_request"]'
+permissions:
+  contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
   tests:
     name: Run tests
-
-    needs: check_duplicate_runs
-    if: ${{ needs.check_duplicate_runs.outputs.should_skip != 'true' }}
 
     env:
       FORCE_COLOR: 1
@@ -36,23 +24,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - elixir: "1.14"
-            otp: "24"
-          - elixir: "1.15"
-            otp: "25"
-          - elixir: "1.16"
-            otp: "26"
           - elixir: "1.17"
             otp: "27"
-          - elixir: "1.18"
-            otp: "27"
+          - elixir: "1.19"
+            otp: "28"
+          - elixir: "1.20"
+            otp: "29"
             lint: true
 
     runs-on: ubuntu-latest
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Set up Elixir
       uses: erlef/setup-beam@v1
@@ -61,7 +45,7 @@ jobs:
         otp-version: ${{ matrix.otp }}
 
     - name: Restore deps and _build cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           deps
@@ -71,44 +55,23 @@ jobs:
           deps-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-${{ hashFiles('**/mix.lock') }}
           deps-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-
 
-    - name: Create dializer plts path
-      run: mkdir -p priv/plts
-
-    - name: Restore plts cache
-      uses: actions/cache@v4
-      with:
-        path: priv/plts
-        key: plts-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-${{ hashFiles('**/mix.lock') }}-${{ github.sha }}
-        restore-keys: |
-          plts-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-${{ hashFiles('**/mix.lock') }}
-          plts-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-
-
     - name: Install dependencies
       run: mix deps.get --only test
 
     - name: Check source code format
       run: mix format --check-formatted
-      if: ${{ matrix.lint }}
+      if: matrix.lint
 
     - name: Perform source code static analysis
-      run: mix credo
-      if: ${{ matrix.lint }}
+      run: mix credo --strict
+      if: matrix.lint
       env:
         MIX_ENV: test
 
-    - name: Remove compiled application files
-      run: mix clean
-
-    - name: Compile dependencies
-      run: mix compile
-      env:
-        MIX_ENV: test
-
-    - name: Compile & lint dependencies
+    - name: Compile
       run: mix compile --warnings-as-errors
       env:
         MIX_ENV: test
 
     - name: Run tests
-      run: mix coveralls --warnings-as-errors
-      if: ${{ matrix.lint }}
+      run: mix test --warnings-as-errors
