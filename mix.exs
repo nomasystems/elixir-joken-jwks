@@ -32,7 +32,7 @@ defmodule JokenJwks.MixProject do
 
   defp deps do
     [
-      {:joken, github: "nomasystems/elixir-joken", branch: "feature/signer-create-jose-jwk"},
+      {:joken, "~> 2.7.0"},
       {:jose, "~> 1.11.12"},
       {:telemetry, "~> 1.3"},
 

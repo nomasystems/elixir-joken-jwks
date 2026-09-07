@@ -67,12 +67,6 @@ def deps do
 end
 ```
 
-This branch needs a Joken that can build a signer from a `%JOSE.JWK{}` struct, which is not yet upstream. If your application also depends on `:joken` directly, point it at the fork:
-
-```elixir
-{:joken, github: "nomasystems/elixir-joken", branch: "feature/signer-create-jose-jwk", override: true}
-```
-
 ## Architecture
 
 - **`JokenJwks.Cache`** — one named process per JWKS source. Owns fetching, refresh scheduling, and a table of cached keys.
@@ -131,5 +125,5 @@ That's it for now :)
 Copyright (c) 2018 Victor Nascimento
 
 Copyright (c) 2026 Nomasystems S.L.U. (Version 2)
- 
+
 Licensed under the Apache License, Version 2.0. See `LICENSE`.
